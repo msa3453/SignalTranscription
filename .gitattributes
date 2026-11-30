@@ -1,0 +1,9 @@
+* text=auto
+
+# Keep Unix shell scripts and hooks strictly LF so they run on macOS, Linux, Termux, and Docker
+*.sh text eol=lf
+scripts/pre-commit text eol=lf
+Dockerfile text eol=lf
+
+# Keep Windows batch files CRLF
+*.bat text eol=crlf

@@ -1,0 +1,54 @@
+#!/usr/bin/env sh
+# Pre-commit hook to prevent leaking Signal keys, QR codes, logs, or secrets.
+
+set -eu
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -z "$staged_files" ]; then
+  exit 0
+fi
+
+blocked=0
+
+# 1. Block sensitive paths / file extensions
+for f in $staged_files; do
+  case "$f" in
+    signal-data/*|*/signal-data/*|signal-cli/*|*/signal-cli/*|.venv/*|venv/*)
+      echo "BLOCKED: Sensitive/generated directory staged: $f" >&2
+      blocked=1
+      ;;
+    *link-qr*.png|*.log|*.db|*.sqlite|*.sqlite3|*.pem|*.key|*.p12|.env|.env.*|voice_index.json|instance_id)
+      case "$f" in
+        .env.example) ;;
+        *)
+          echo "BLOCKED: Sensitive file staged: $f" >&2
+          blocked=1
+          ;;
+      esac
+      ;;
+    *.aac|*.m4a|*.ogg|*.opus|*.mp3|*.wav|*.flac|*.webm|*.mp4)
+      echo "BLOCKED: Audio file staged (may contain personal voice notes): $f" >&2
+      blocked=1
+      ;;
+  esac
+done
+
+# 2. Scan added lines for Signal linking URIs or private keys (excluding this hook script itself)
+added_diff=$(git diff --cached --unified=0 --no-color -- . ':!scripts/pre-commit' | grep -E '^\+[^+]' || true)
+if printf '%s\n' "$added_diff" | grep -qE 'sgnl://linkdevice\?'; then
+  echo "BLOCKED: Signal linking URI (sgnl://linkdevice?...) detected in staged diff!" >&2
+  blocked=1
+fi
+if printf '%s\n' "$added_diff" | grep -qE -- '-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----'; then
+  echo "BLOCKED: Private key material detected in staged diff!" >&2
+  blocked=1
+fi
+
+if [ "$blocked" -ne 0 ]; then
+  echo "" >&2
+  echo "Commit aborted to prevent leaking keys or personal data." >&2
+  echo "Unstage the flagged file(s) with: git reset HEAD <file>" >&2
+  exit 1
+fi
+
+exit 0

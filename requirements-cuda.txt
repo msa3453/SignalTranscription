@@ -1,0 +1,5 @@
+# Optional NVIDIA CUDA 12 runtime libraries (Windows/Linux with NVIDIA GPU).
+# Install with: pip install -r requirements-cuda.txt
+# Or: pip install ".[cuda]"
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

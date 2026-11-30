@@ -1,0 +1,17 @@
+services:
+  signal-transcriber:
+    build: .
+    container_name: signal-transcriber
+    restart: unless-stopped
+    volumes:
+      # Stores Signal account keys, attachments, index, and cached Whisper models
+      # completely outside the git repository.
+      - signal_transcriber_data:/data
+    environment:
+      # Override if desired: tiny, base, small, medium, large-v3-turbo, or auto
+      - SIGNAL_TRANSCRIBER_MODEL=auto
+    # Pass extra flags to `signal-transcriber bot`, e.g.:
+    # command: ["bot", "--language", "en", "--idle-unload", "300"]
+
+volumes:
+  signal_transcriber_data:

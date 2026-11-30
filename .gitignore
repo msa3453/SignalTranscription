@@ -1,0 +1,75 @@
+# Signal account data, keys, attachments, and local index (NEVER commit!)
+signal-data/
+**/signal-data/
+voice_index.json
+instance_id
+
+# Downloaded signal-cli binaries/JARs (installed automatically via setup)
+signal-cli/
+**/signal-cli/
+
+# QR codes (grant Signal account access — NEVER commit!)
+link-qr-*.png
+*qr*.png
+
+# Logs and personal transcripts
+*.log
+bot.log
+transcripts.log
+debug-shapes.log
+
+# Secrets, environment files, keys, databases
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+secrets.*
+credentials.*
+
+# Audio files (personal voice messages)
+*.aac
+*.m4a
+*.ogg
+*.opus
+*.mp3
+*.wav
+*.flac
+*.webm
+*.mp4
+
+# Python virtual environments & build artifacts
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+
+# Downloaded Whisper models if placed locally
+models/
+*.bin
+*.gguf
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
