@@ -39,15 +39,15 @@ Turn Signal voice messages into text automatically right inside your Signal chat
    - Press the **Windows key**, type `cmd`, and press **Enter** to open Command Prompt.
    - Paste this line and press **Enter**:
      ```bat
-     git clone <YOUR_REPO_URL>
+     git clone https://github.com/msa3453/SignalTranscription.git
      ```
 3. **Run setup (one time):**
-   - Open File Explorer, go into the new `signal-transcriber` folder, and double-click **`setup.bat`**.
+   - Open File Explorer, go into the new `SignalTranscription` folder, and double-click **`setup.bat`**.
    - Wait until it says **`Setup done!`**, then press any key to close it.
 4. **Link your Signal account (one time):**
    - In Command Prompt, paste these two lines (pressing Enter after each):
      ```bat
-     cd signal-transcriber
+     cd SignalTranscription
      .venv\Scripts\signal-transcriber link
      ```
    - A QR code will pop up. On your phone, open **Signal → Settings → Linked devices → Link new device** and scan it.
@@ -69,8 +69,8 @@ Turn Signal voice messages into text automatically right inside your Signal chat
    - Press **`Cmd + Space`**, type `Terminal`, and press **Enter**.
    - Paste these commands and press **Enter** (if macOS asks to install Apple Command Line Developer Tools so `git` can run, click **Install** and re-run once it finishes):
      ```bash
-     git clone <YOUR_REPO_URL>
-     cd signal-transcriber
+     git clone https://github.com/msa3453/SignalTranscription.git
+     cd SignalTranscription
      ./setup.sh
      ```
 3. **Link your Signal account (one time):**
@@ -105,7 +105,7 @@ You have two options:
   2. Open Termux and paste:
      ```bash
      pkg update && pkg install -y git
-     git clone <YOUR_REPO_URL> ~/signal-transcriber
+     git clone https://github.com/msa3453/SignalTranscription.git ~/signal-transcriber
      bash ~/signal-transcriber/scripts/install-termux.sh
      ```
   3. Link your Signal account once (scan the QR code from another device, or pass `--show-uri`):
@@ -125,8 +125,8 @@ You have two options:
 Requires Python 3.10+, Git, and Java 25+ ([Eclipse Temurin 25 JRE](https://adoptium.net) or OpenJDK 25).
 
 ```bash
-git clone <YOUR_REPO_URL>
-cd signal-transcriber
+git clone https://github.com/msa3453/SignalTranscription.git
+cd SignalTranscription
 ./setup.sh
 .venv/bin/signal-transcriber link
 .venv/bin/signal-transcriber bot
@@ -157,9 +157,9 @@ Don't want to link a Signal device? You can still transcribe voice messages loca
 ### Direct `pip install` from Git
 
 ```bash
-pip install "git+<YOUR_REPO_URL>"
+pip install "git+https://github.com/msa3453/SignalTranscription.git"
 # Windows/Linux with NVIDIA GPU (CUDA 12):
-pip install "signal-transcriber[cuda] @ git+<YOUR_REPO_URL>"
+pip install "signal-transcriber[cuda] @ git+https://github.com/msa3453/SignalTranscription.git"
 
 signal-transcriber setup    # downloads open-source signal-cli
 signal-transcriber doctor   # checks Python, Java 25+, signal-cli, GPU/RAM
@@ -172,8 +172,8 @@ signal-transcriber bot      # runs the bot
 Great if you want 24/7 transcription without leaving a laptop awake. Works on both `amd64` and `arm64`, storing Signal keys and cached models in a Docker volume outside the repo:
 
 ```bash
-git clone <YOUR_REPO_URL>
-cd signal-transcriber
+git clone https://github.com/msa3453/SignalTranscription.git
+cd SignalTranscription
 docker compose run --rm signal-transcriber link
 docker compose up -d
 ```

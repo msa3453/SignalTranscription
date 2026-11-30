@@ -7,7 +7,7 @@
 #   2. (Optional) Install Termux:API from F-Droid for clipboard / URL helpers.
 #   3. Open Termux and run:
 #        pkg update && pkg install -y git
-#        git clone <YOUR_REPO_URL> ~/signal-transcriber
+#        git clone https://github.com/msa3453/SignalTranscription.git ~/signal-transcriber
 #        bash ~/signal-transcriber/scripts/install-termux.sh
 #
 # Why proot-distro Ubuntu?
