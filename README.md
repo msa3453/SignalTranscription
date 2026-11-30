@@ -142,7 +142,7 @@ On Windows, `Start watcher.bat` and drag-and-drop `Transcribe file.bat` work out
 | `--device auto\|cuda\|cpu` | `bot`, `watch`, `transcribe` | Select GPU or CPU execution. |
 | `--backend auto\|faster-whisper\|whisper-cpp` | `bot`, `watch`, `transcribe` | Choose the local open-source Whisper backend. |
 | `--language en` | `bot`, `watch`, `transcribe` | Skip language auto-detection for faster transcription. |
-| `--local-only` | `bot`, `watch`, `transcribe` | Never contact Hugging Face (offline cached models only). |
+| `--offline` (`--local-only`) | `bot`, `watch`, `transcribe` | Strictly disable even one-time model downloads (once cached, models are **already** loaded 100% offline with zero Hugging Face pings by default). |
 | `--idle-unload 300` | `bot` | Unload Whisper after N idle seconds to free GPU/RAM (`-1` keeps loaded). |
 | `--auto` | `bot` | Transcribe every incoming voice message automatically (still deduplicated!). |
 | `--emoji 🎙️` | `bot` | Change the trigger reaction emoji (default `📝`). |
@@ -158,7 +158,7 @@ On Windows, `Start watcher.bat` and drag-and-drop `Transcribe file.bat` work out
   - If a `signal-data/` folder already exists inside a cloned repo, it continues to be used for convenience and is ignored by `.gitignore`.
 - **Pre-commit secret guard:** Run `./scripts/install-hooks.sh` (installed automatically in local dev repos) to block accidentally staging `signal-data/`, QR codes (`link-qr-*.png`), logs, audio files, `sgnl://linkdevice` URIs, or private keys.
 - **Unlinking:** Remove "Voice transcriber" under Signal → Settings → Linked devices on your phone, then delete your `signal-data/` folder.
-- **Network traffic:** Connects only to official Signal servers (`*.signal.org`) for Signal messaging, and once to Hugging Face Hub to download the open-source Whisper model weights (use `--local-only` afterwards for strict offline inference).
+- **Network traffic:** Connects only to official Signal servers (`*.signal.org`) for Signal messaging. Open-source Whisper model weights are downloaded **once** from Hugging Face Hub on first use; every load after that (including after idle-unload) reads strictly from the local cache with zero Hugging Face metadata pings and telemetry disabled (`HF_HUB_DISABLE_TELEMETRY=1`). Pass `--offline` to forbid even the first-time download.
 
 ---
 

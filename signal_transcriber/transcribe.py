@@ -30,6 +30,23 @@ from .paths import ensure_private_dir, get_data_dir, recommended_model
 AUDIO_EXTS = {".aac", ".m4a", ".ogg", ".opus", ".mp3", ".wav", ".webm", ".flac", ".mp4"}
 DEFAULT_MODEL = "auto"
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
+
+def _is_cache_miss_error(exc: Exception) -> bool:
+    """Heuristic check for huggingface_hub / faster-whisper local cache miss."""
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if "localentrynotfound" in name or isinstance(exc, FileNotFoundError):
+        return True
+    needles = (
+        "local_files_only",
+        "cannot find an appropriate cached snapshot",
+        "not found in the local cache",
+        "no such file or directory",
+        "unable to open file 'model.bin'",
+    )
+    return any(n in msg for n in needles)
 
 
 def add_cuda_dlls() -> None:
@@ -51,7 +68,12 @@ def add_cuda_dlls() -> None:
 
 
 class FasterWhisperBackend:
-    """Local transcription via faster-whisper (CTranslate2, MIT)."""
+    """Local transcription via faster-whisper (CTranslate2, MIT).
+
+    Always tries the local Hugging Face cache first (`local_files_only=True`) so
+    once model weights are on disk, zero network requests (not even metadata
+    checks) are sent to Hugging Face — even across idle unloads/reloads.
+    """
 
     def __init__(self, model_name: str, device: str, local_only: bool = False):
         add_cuda_dlls()
@@ -64,26 +86,58 @@ class FasterWhisperBackend:
         else:
             attempts = [(device, "float16" if device == "cuda" else "int8")]
 
-        last_err: Exception | None = None
-        for dev, compute in attempts:
-            try:
-                model = WhisperModel(
-                    resolved,
-                    device=dev,
-                    compute_type=compute,
-                    local_files_only=local_only,
-                )
-                # Tiny warm-up decode so missing CUDA libraries fail here, not mid-message.
-                list(model.transcribe(np.zeros(16000, dtype=np.float32))[0])
-                print(f"Loaded Whisper '{resolved}' on {dev} ({compute}) [faster-whisper]")
+        def _try_attempts(*, offline: bool) -> tuple[WhisperModel | None, str | None, Exception | None, bool]:
+            last_err: Exception | None = None
+            saw_cache_miss = False
+            for dev, compute in attempts:
+                try:
+                    model = WhisperModel(
+                        resolved,
+                        device=dev,
+                        compute_type=compute,
+                        local_files_only=offline,
+                    )
+                    # Tiny warm-up decode so missing CUDA libraries fail here, not mid-message.
+                    list(model.transcribe(np.zeros(16000, dtype=np.float32))[0])
+                    mode = "local cache" if offline else "downloaded"
+                    print(f"Loaded Whisper '{resolved}' on {dev} ({compute}) [faster-whisper, {mode}]")
+                    return model, dev, None, False
+                except Exception as e:
+                    last_err = e
+                    if _is_cache_miss_error(e):
+                        saw_cache_miss = True
+                        break  # model isn't cached yet; no need to retry other devices offline
+                    print(f"Could not use {dev}: {e}")
+            return None, None, last_err, saw_cache_miss
+
+        # 1. Local-cache-first: zero Hugging Face requests when weights are already cached.
+        model, dev, last_err, saw_cache_miss = _try_attempts(offline=True)
+        if model is not None and dev is not None:
+            self.model = model
+            self.model_name = resolved
+            self.device = dev
+            return
+
+        # 2. Only hit Hugging Face once on a fresh install when weights are missing from cache.
+        offline_enforced = local_only or os.environ.get("HF_HUB_OFFLINE") == "1"
+        if saw_cache_miss and not offline_enforced:
+            print(
+                f"Whisper model '{resolved}' not in local cache; "
+                "downloading open-source weights once from Hugging Face..."
+            )
+            model, dev, last_err, _ = _try_attempts(offline=False)
+            if model is not None and dev is not None:
                 self.model = model
                 self.model_name = resolved
                 self.device = dev
                 return
-            except Exception as e:
-                last_err = e
-                print(f"Could not use {dev}: {e}")
-        sys.exit(f"Failed to load Whisper model '{resolved}': {last_err}")
+
+        hint = (
+            " (offline mode is enabled; run once without --offline to download weights)"
+            if saw_cache_miss and offline_enforced
+            else ""
+        )
+        sys.exit(f"Failed to load Whisper model '{resolved}': {last_err}{hint}")
 
     def transcribe(self, path: str | Path, language: str | None = None) -> tuple[str, str]:
         segments, info = self.model.transcribe(
@@ -363,7 +417,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="local open-source transcription backend (default: auto)",
     )
     ap.add_argument("--language", default=None, help="force a language code, e.g. en (default: auto-detect)")
-    ap.add_argument("--local-only", action="store_true", help="never contact Hugging Face (offline cached model only)")
+    ap.add_argument(
+        "--offline",
+        "--local-only",
+        dest="local_only",
+        action="store_true",
+        help="never download weights from Hugging Face (cached weights are already loaded offline by default)",
+    )
     ap.add_argument("--save-txt", action="store_true", help="write a .txt next to each audio file")
     ap.add_argument("--no-popup", action="store_true", help="don't show the transcript window")
     ap.add_argument("--data-dir", default=None, help="override data directory for transcripts.log")

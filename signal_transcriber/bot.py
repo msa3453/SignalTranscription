@@ -984,7 +984,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="local open-source transcription backend (default: auto)",
     )
     ap.add_argument("--language", default=None)
-    ap.add_argument("--local-only", action="store_true", help="never contact Hugging Face (cached model only)")
+    ap.add_argument(
+        "--offline",
+        "--local-only",
+        dest="local_only",
+        action="store_true",
+        help="never download weights from Hugging Face (cached weights are already loaded offline by default)",
+    )
     ap.add_argument(
         "--idle-unload",
         type=int,
