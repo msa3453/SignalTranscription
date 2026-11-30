@@ -290,6 +290,31 @@ class TestMultiBotIntegration(unittest.TestCase):
 
         self.assertEqual(len(bus.posted_transcripts), 1)
 
+    def test_all_audio_flag_parses_and_handles_non_voicenote_audio(self) -> None:
+        from signal_transcriber.bot import build_parser
+
+        parsed = build_parser().parse_args(["run", "--all-audio"])
+        self.assertTrue(parsed.auto)
+        parsed_alias = build_parser().parse_args(["run", "--auto"])
+        self.assertTrue(parsed_alias.auto)
+
+        bus = SimulatedChatBus()
+        self._make_bot(bus, "alice-uuid", auto=True)
+
+        ts = int(time.time() * 1000)
+        bus.broadcast_envelope(
+            "carol-uuid",
+            {
+                "timestamp": ts,
+                "groupInfo": {"groupId": bus.group_id},
+                "attachments": [
+                    {"id": "att-voice-1", "isVoiceNote": False, "contentType": "audio/mpeg", "filename": "clip.mp3"}
+                ],
+            },
+        )
+        self.assertTrue(wait_until(lambda: len(bus.posted_transcripts) >= 1))
+        self.assertEqual(len(bus.posted_transcripts), 1)
+
     def test_three_bots_in_group_transcribe_only_once(self) -> None:
         bus = SimulatedChatBus()
         self._make_bot(bus, "alice-uuid")

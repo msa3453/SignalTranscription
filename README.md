@@ -25,6 +25,27 @@ Turn Signal voice messages into text automatically right inside your Signal chat
 - Your own **📝** reaction or `/t` message is cleaned up automatically afterwards.
 - **Multiple people in a chat running it?** They coordinate automatically behind the scenes so every voice message is transcribed **only once**.
 
+### Optional: Auto-Transcribe Every Audio Message (`--all-audio`)
+
+By default, the bot waits for someone to react **📝** or reply `/t` so it doesn't clutter chats where nobody asked for a transcript. If you prefer to **automatically transcribe every voice note and audio message** as soon as it arrives, add the `--all-audio` flag (alias: `--auto`):
+
+- **Windows (one-off in Command Prompt):**
+  ```bat
+  "Start Signal bot.bat" --all-audio
+  ```
+  *To make Windows always start this way:* right-click **`Start Signal bot.bat`** → **Create shortcut**, right-click the new shortcut → **Properties**, add ` --all-audio` to the end of the **Target** field, and use that shortcut to start the bot (or place it in `shell:startup`).
+- **Mac / Linux:**
+  ```bash
+  .venv/bin/signal-transcriber bot --all-audio
+  ```
+- **Android (Termux):**
+  ```bash
+  ~/start-signal-transcriber.sh --all-audio
+  ```
+- **Docker:** set `SIGNAL_TRANSCRIBER_ALL_AUDIO=1` in `docker-compose.yml` (or set `command: ["bot", "--all-audio"]`).
+
+> Multi-user deduplication still works in `--all-audio` mode — if two people in the same chat both enable `--all-audio`, only one transcript is posted.
+
 ---
 
 ## Setup — Pick Your Device
@@ -188,7 +209,7 @@ docker compose up -d
 | `--language en` | `bot`, `watch`, `transcribe` | Skip language auto-detection for faster transcription. |
 | `--offline` (`--local-only`) | `bot`, `watch`, `transcribe` | Strictly disable even one-time model downloads (once cached, models are **already** loaded 100% offline with zero Hugging Face pings by default). |
 | `--idle-unload 300` | `bot` | Unload Whisper after N idle seconds to free GPU/RAM (`-1` keeps loaded). |
-| `--auto` | `bot` | Transcribe every incoming voice message automatically (still deduplicated!). |
+| `--all-audio` (`--auto`) | `bot` | Automatically transcribe every incoming voice/audio message without waiting for 📝 or `/t` (still deduplicated; also `SIGNAL_TRANSCRIBER_ALL_AUDIO=1`). |
 | `--emoji 🎙️` | `bot` | Change the trigger reaction emoji (default `📝`). |
 | `--claim-emoji ⏳` / `--no-claim-emoji` | `bot` | Configure or disable the temporary coordination claim reaction. |
 | `--data-dir PATH` | `bot`, `link`, `watch`, `doctor` | Override where Signal keys, attachments, and logs are stored (also `SIGNAL_TRANSCRIBER_DATA_DIR`). |

@@ -724,6 +724,16 @@ class Bot:
             author = hit["author"]
         self._execute_dedup_action(key, action, chat, author, ts)
 
+    @staticmethod
+    def _is_audio_attachment(att: dict[str, Any]) -> bool:
+        if att.get("isVoiceNote"):
+            return True
+        ctype = (att.get("contentType") or "").lower()
+        if ctype.startswith("audio/") or ctype == "application/ogg":
+            return True
+        fname = att.get("filename") or ""
+        return bool(fname) and Path(fname).suffix.lower() in tr.AUDIO_EXTS
+
     def note_voice(
         self,
         author: str,
@@ -735,10 +745,10 @@ class Bot:
         event_ts: int | None = None,
     ) -> None:
         for att in dm.get("attachments") or []:
-            if att.get("isVoiceNote") or (att.get("contentType") or "").startswith("audio/"):
+            if self._is_audio_attachment(att):
                 ts = dm["timestamp"]
                 key = self.remember(author, ts, att, chat, alt_author=alt_author)
-                print(f"Saw voice message {key}")
+                print(f"Saw audio message {key}")
                 if self.args.auto:
                     self._request_transcription(
                         key=key,
@@ -921,10 +931,14 @@ class Bot:
         assert self.proc is not None and self.proc.stdout is not None
         threading.Thread(target=self.worker, daemon=True).start()
         claim_note = f" (claim reaction: {self.claim_emoji})" if self.claim_emoji else " (passive dedup only)"
-        print(
-            f"Listening as {self.account}{claim_note}. "
-            f"React {self.args.emoji} to a voice message or quote-reply '/t' to transcribe it. Ctrl+C to stop."
-        )
+        if self.args.auto:
+            mode_note = (
+                f"Auto-transcribing ALL incoming audio messages "
+                f"(you can also react {self.args.emoji} or quote-reply '/t')."
+            )
+        else:
+            mode_note = f"React {self.args.emoji} to a voice message or quote-reply '/t' to transcribe it."
+        print(f"Listening as {self.account}{claim_note}. {mode_note} Ctrl+C to stop.")
         for line in self.proc.stdout:
             try:
                 msg = json.loads(line)
@@ -974,7 +988,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="seconds before taking over if another bot's claim stalls (default 90)",
     )
-    ap.add_argument("--auto", action="store_true", help="transcribe every voice message automatically")
+    ap.add_argument(
+        "--all-audio",
+        "--auto",
+        dest="auto",
+        action="store_true",
+        default=os.environ.get("SIGNAL_TRANSCRIBER_ALL_AUDIO", "").strip().lower() in ("1", "true", "yes"),
+        help="automatically transcribe every incoming voice/audio message without waiting for a reaction or /t",
+    )
     ap.add_argument("--model", default=tr.DEFAULT_MODEL, help="Whisper model name or 'auto' (default: auto)")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument(

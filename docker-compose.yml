@@ -10,8 +10,10 @@ services:
     environment:
       # Override if desired: tiny, base, small, medium, large-v3-turbo, or auto
       - SIGNAL_TRANSCRIBER_MODEL=auto
+      # Set to 1 to automatically transcribe every incoming audio message without reactions
+      # - SIGNAL_TRANSCRIBER_ALL_AUDIO=1
     # Pass extra flags to `signal-transcriber bot`, e.g.:
-    # command: ["bot", "--language", "en", "--idle-unload", "300"]
+    # command: ["bot", "--all-audio", "--language", "en", "--idle-unload", "300"]
 
 volumes:
   signal_transcriber_data:
