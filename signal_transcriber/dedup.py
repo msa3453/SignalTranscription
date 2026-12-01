@@ -74,6 +74,10 @@ class TriggerRequest:
     chat: tuple[str, str | None]
     undo: tuple[str, str | None, int] | None
     mine: bool
+    content_type: str | None = None
+    filename: str | None = None
+    is_voice_note: bool = False
+    quote_message: str | None = None
 
 
 @dataclass

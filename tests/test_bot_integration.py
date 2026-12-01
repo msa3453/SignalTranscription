@@ -46,6 +46,7 @@ class SimulatedChatBus:
         self.group_id = group_id
         self.bots: list[SimulatedBot] = []
         self.posted_transcripts: list[tuple[str, str]] = []
+        self.sent_rpcs: list[tuple[str, dict[str, Any]]] = []
         self.active_claims: dict[tuple[str, int], set[str]] = {}
         self.lock = threading.Lock()
         self.next_ts = int(time.time() * 1000)
@@ -77,6 +78,7 @@ class SimulatedChatBus:
             msg = params["message"]
             with self.lock:
                 self.posted_transcripts.append((sender_bot.actor_id, msg))
+                self.sent_rpcs.append((sender_bot.actor_id, dict(params)))
             dm = {
                 "timestamp": ts,
                 "message": msg,
@@ -323,8 +325,57 @@ class TestMultiBotIntegration(unittest.TestCase):
         self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": True, "contentType": "audio/aac"}))
         self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "audio/mpeg", "filename": "a.mp3"}))
         self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "application/octet-stream", "filename": "clip.m4a"}))
+        self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "application/octet-stream", "fileName": "clip.mp3"}))
         self.assertFalse(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "video/mp4", "filename": "movie.mp4"}))
         self.assertFalse(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "image/jpeg", "filename": "pic.jpg"}))
+
+    def test_reply_quotes_voice_note_and_audio_attachment_metadata(self) -> None:
+        bus = SimulatedChatBus()
+        bot, _ = self._make_bot(bus, "alice-uuid")
+
+        # 1. Voice note reply includes quoteTimestamp, quoteAuthor, and quoteAttachment=['audio/aac']
+        voice_ts = int(time.time() * 1000)
+        self._send_voice(bus, "carol-uuid", voice_ts)
+        self._send_trigger(bus, "alice-uuid", "carol-uuid", voice_ts)
+        self.assertTrue(wait_until(lambda: len(bus.sent_rpcs) >= 1))
+
+        _, params = bus.sent_rpcs[0]
+        self.assertEqual(params["quoteTimestamp"], voice_ts)
+        self.assertEqual(params["quoteAuthor"], "carol-uuid")
+        self.assertEqual(params["quoteAttachment"], ["audio/aac"])
+        self.assertNotIn("quoteMessage", params)
+
+        # 2. Non-voice audio attachment with camelCase fileName and caption includes both
+        (bot.data_dir / "attachments" / "att-mp3-2").write_bytes(b"\xff\xfb\x98\xc4" + b"\x00" * 16)
+        audio_ts = voice_ts + 5000
+        bus.broadcast_envelope(
+            "carol-uuid",
+            {
+                "timestamp": audio_ts,
+                "message": "Meeting clip",
+                "groupInfo": {"groupId": bus.group_id},
+                "attachments": [
+                    {
+                        "id": "att-mp3-2",
+                        "isVoiceNote": False,
+                        "contentType": "application/octet-stream",
+                        "fileName": "team:notes.mp3",
+                    }
+                ],
+            },
+        )
+        self._send_trigger(bus, "alice-uuid", "carol-uuid", audio_ts)
+        self.assertTrue(wait_until(lambda: len(bus.sent_rpcs) >= 2))
+
+        _, params2 = bus.sent_rpcs[1]
+        self.assertEqual(params2["quoteTimestamp"], audio_ts)
+        self.assertEqual(params2["quoteAuthor"], "carol-uuid")
+        self.assertEqual(params2["quoteAttachment"], ["audio/mpeg:team_notes.mp3"])
+        self.assertEqual(params2["quoteMessage"], "Meeting clip")
+
+        # 3. Magic-byte MIME inference fallback for extensionless MP3 without contentType
+        mp3_path = bot.data_dir / "attachments" / "att-mp3-2"
+        self.assertEqual(Bot._infer_audio_content_type(None, None, mp3_path), "audio/mpeg")
 
     def test_failed_transcriber_start_does_not_print_idle_unload(self) -> None:
         import io

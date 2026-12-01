@@ -6,6 +6,7 @@ import io
 import os
 import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -68,6 +69,43 @@ class TestPathsAndSetup(unittest.TestCase):
             dest.mkdir()
             with self.assertRaises(ValueError):
                 setup_signal_cli._safe_extract_tar(tar_path, dest)
+
+    def test_disable_windows_quick_edit_clears_and_restores_mode(self) -> None:
+        set_calls: list[tuple[int, int]] = []
+
+        class _FakeKernel32:
+            def GetStdHandle(self, _std_id: int) -> int:
+                return 42
+
+            def GetConsoleMode(self, _handle: int, mode_ptr) -> int:
+                # Simulate QuickEdit (0x0040) + standard console flags enabled
+                mode_ptr._obj.value = 0x01F7
+                return 1
+
+            def SetConsoleMode(self, handle: int, mode: int) -> int:
+                set_calls.append((handle, mode))
+                return 1
+
+        fake_windll = types.SimpleNamespace(kernel32=_FakeKernel32())
+        with (
+            mock.patch.object(paths.sys, "platform", "win32"),
+            mock.patch.object(paths.ctypes, "windll", fake_windll, create=True),
+        ):
+            with paths.disable_windows_quick_edit():
+                self.assertEqual(len(set_calls), 1)
+                handle, disabled_mode = set_calls[0]
+                self.assertEqual(handle, 42)
+                self.assertEqual(disabled_mode & 0x0040, 0)
+                self.assertNotEqual(disabled_mode & 0x0080, 0)
+
+        # Restored original mode on exit
+        self.assertEqual(len(set_calls), 2)
+        self.assertEqual(set_calls[1], (42, 0x01F7))
+
+    def test_disable_windows_quick_edit_noop_on_non_windows(self) -> None:
+        with mock.patch.object(paths.sys, "platform", "linux"):
+            with paths.disable_windows_quick_edit():
+                pass
 
 
 if __name__ == "__main__":

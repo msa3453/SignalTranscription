@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import platform
@@ -312,3 +313,51 @@ def recommended_model(device: str = "auto") -> str:
     if machine.startswith(("arm", "aarch64")) and sys.platform != "darwin":
         return "base"
     return "small"
+
+
+@contextlib.contextmanager
+def disable_windows_quick_edit():
+    """Disable Windows Console QuickEdit mode for the duration of the block.
+
+    In Windows Command Prompt, clicking inside the console window enters
+    QuickEdit 'Select' mode, which blocks all stdout `print()` calls until the
+    user presses Esc/Enter. Disabling QuickEdit while the bot/watcher runs
+    prevents accidental clicks from silently freezing event processing.
+    """
+    if sys.platform != "win32":
+        yield
+        return
+
+    STD_INPUT_HANDLE = -10
+    ENABLE_QUICK_EDIT_MODE = 0x0040
+    ENABLE_EXTENDED_FLAGS = 0x0080
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None:
+        yield
+        return
+
+    handle = None
+    orig_mode = ctypes.c_uint32()
+    changed = False
+    try:
+        handle = kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        if handle not in (None, 0, -1, INVALID_HANDLE_VALUE):
+            if kernel32.GetConsoleMode(handle, ctypes.byref(orig_mode)):
+                if orig_mode.value & ENABLE_QUICK_EDIT_MODE:
+                    new_mode = (orig_mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+                    if kernel32.SetConsoleMode(handle, new_mode):
+                        changed = True
+    except Exception:
+        changed = False
+
+    try:
+        yield
+    finally:
+        if changed and handle not in (None, 0, -1, INVALID_HANDLE_VALUE):
+            try:
+                kernel32.SetConsoleMode(handle, orig_mode.value)
+            except Exception:
+                pass

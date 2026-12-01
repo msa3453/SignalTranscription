@@ -43,6 +43,7 @@ from .dedup import (
 )
 from .paths import (
     build_signal_cli_cmd,
+    disable_windows_quick_edit,
     ensure_private_dir,
     get_data_dir,
     get_signal_cli_dir,
@@ -602,11 +603,16 @@ class Bot:
         chat: tuple[str, str | None],
         *,
         alt_author: str | None = None,
+        message_text: str | None = None,
     ) -> str:
         key = f"{author}:{ts}"
+        ctype = (attachment.get("contentType") or "").split(";", 1)[0].strip().lower()
+        fname = (attachment.get("fileName") or attachment.get("filename") or "").strip()
+        is_voice_note = bool(attachment.get("isVoiceNote"))
+        caption = (message_text or "").strip()
         with self.state_lock:
             existing = self.index.get(key)
-            entry = {
+            entry: dict[str, Any] = {
                 "id": attachment["id"],
                 "chat": list(chat),
                 "author": author,
@@ -614,6 +620,14 @@ class Bot:
             }
             if alt_author and alt_author != author:
                 entry["alt_author"] = alt_author
+            if ctype:
+                entry["content_type"] = ctype
+            if fname:
+                entry["filename"] = fname
+            if is_voice_note:
+                entry["is_voice_note"] = True
+            if caption:
+                entry["quote_message"] = caption
             if existing and existing.get("done"):
                 entry["done"] = True
             self.index[key] = entry
@@ -800,6 +814,18 @@ class Bot:
             author = hit["author"]
         self._execute_dedup_action(key, action, chat, author, ts)
 
+    _EXT_MIME = {
+        ".aac": "audio/aac",
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/ogg",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".webm": "audio/webm",
+        ".flac": "audio/flac",
+    }
+
     @staticmethod
     def _is_audio_attachment(att: dict[str, Any]) -> bool:
         if att.get("isVoiceNote"):
@@ -809,8 +835,52 @@ class Bot:
             return True
         if ctype and ctype != "application/octet-stream":
             return False
-        fname = att.get("filename") or ""
+        fname = att.get("fileName") or att.get("filename") or ""
         return bool(fname) and Path(fname).suffix.lower() in tr.AUDIO_EXTS
+
+    @classmethod
+    def _infer_audio_content_type(
+        cls,
+        content_type: str | None,
+        filename: str | None,
+        path: Path | None,
+    ) -> str:
+        ctype = (content_type or "").split(";", 1)[0].strip().lower()
+        if ctype and ":" not in ctype and (ctype.startswith("audio/") or ctype == "application/ogg"):
+            return ctype
+        for candidate in (filename, path.name if path else None):
+            if candidate:
+                ext = Path(candidate).suffix.lower()
+                if ext in cls._EXT_MIME:
+                    return cls._EXT_MIME[ext]
+        if path and path.is_file():
+            try:
+                hdr = path.read_bytes()[:12]
+                if hdr.startswith((b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"ID3")):
+                    return "audio/mpeg"
+                if hdr.startswith((b"\xff\xf1", b"\xff\xf9")):
+                    return "audio/aac"
+                if hdr.startswith(b"OggS"):
+                    return "audio/ogg"
+                if len(hdr) >= 12 and hdr[4:8] == b"ftyp":
+                    return "audio/mp4"
+                if hdr.startswith(b"RIFF"):
+                    return "audio/wav"
+                if hdr.startswith(b"fLaC"):
+                    return "audio/flac"
+            except OSError:
+                pass
+        return "audio/aac"
+
+    @classmethod
+    def _build_quote_attachment(cls, job: TriggerRequest, path: Path | None) -> str:
+        """Format a signal-cli `quoteAttachment` spec (`contentType[:filename]`)."""
+        ctype = cls._infer_audio_content_type(job.content_type, job.filename, path)
+        if not job.is_voice_note and job.filename:
+            safe_name = job.filename.replace(":", "_").replace("\r", "").replace("\n", "").strip()
+            if safe_name:
+                return f"{ctype}:{safe_name}"
+        return ctype
 
     def note_voice(
         self,
@@ -822,11 +892,20 @@ class Bot:
         alt_author: str | None = None,
         event_ts: int | None = None,
     ) -> None:
+        caption = (dm.get("message") or "").strip() or None
         for att in dm.get("attachments") or []:
             if self._is_audio_attachment(att):
                 ts = dm["timestamp"]
-                key = self.remember(author, ts, att, chat, alt_author=alt_author)
-                kind = "voice" if att.get("isVoiceNote") else "audio"
+                key = self.remember(
+                    author,
+                    ts,
+                    att,
+                    chat,
+                    alt_author=alt_author,
+                    message_text=caption,
+                )
+                is_voice_note = bool(att.get("isVoiceNote"))
+                kind = "voice" if is_voice_note else "audio"
                 print(f"Saw {kind} message {key}")
                 if self.args.auto:
                     print(f"Auto-transcribing {key} (--all-audio)")
@@ -839,6 +918,10 @@ class Bot:
                         undo=None,
                         mine=mine,
                         event_ts=event_ts,
+                        content_type=(att.get("contentType") or "").split(";", 1)[0].strip().lower() or None,
+                        filename=(att.get("fileName") or att.get("filename") or "").strip() or None,
+                        is_voice_note=is_voice_note,
+                        quote_message=caption,
                     )
 
     def check_trigger(
@@ -882,6 +965,10 @@ class Bot:
                 undo=undo,
                 mine=mine,
                 event_ts=event_ts,
+                content_type=hit.get("content_type"),
+                filename=hit.get("filename"),
+                is_voice_note=bool(hit.get("is_voice_note")),
+                quote_message=hit.get("quote_message"),
             )
             return
 
@@ -907,6 +994,10 @@ class Bot:
                 undo=undo,
                 mine=True,
                 event_ts=event_ts,
+                content_type=hit.get("content_type"),
+                filename=hit.get("filename"),
+                is_voice_note=bool(hit.get("is_voice_note")),
+                quote_message=hit.get("quote_message"),
             )
 
     def _request_transcription(
@@ -920,6 +1011,10 @@ class Bot:
         undo: tuple[str, str | None, int] | None,
         mine: bool,
         event_ts: int | None,
+        content_type: str | None = None,
+        filename: str | None = None,
+        is_voice_note: bool = False,
+        quote_message: str | None = None,
     ) -> None:
         req = TriggerRequest(
             key=key,
@@ -929,6 +1024,10 @@ class Bot:
             chat=chat,
             undo=undo,
             mine=mine,
+            content_type=content_type,
+            filename=filename,
+            is_voice_note=is_voice_note,
+            quote_message=quote_message,
         )
         is_backlog = self._is_backlog_event(event_ts)
         with self.state_lock:
@@ -949,9 +1048,10 @@ class Bot:
         published = False
         try:
             with self.state_lock:
-                if not self.dedup.can_publish(job.key):
-                    print(f"Skipping {job.ts}; another transcriber already handled it.")
-                    return False
+                can_run = self.dedup.can_publish(job.key)
+            if not can_run:
+                print(f"Skipping {job.ts}; another transcriber already handled it.")
+                return False
 
             path = self.find_attachment(job.att_id)
             if not path:
@@ -970,21 +1070,29 @@ class Bot:
 
             with self.state_lock:
                 if not self.dedup.can_publish(job.key):
-                    print(f"Aborting send for {job.ts}; another transcriber won/finished first.")
-                    return False
-                # Mark done atomically before releasing the lock
-                had_claim = self.dedup.on_finish_local(job.key, published=True)
-                self._save_index()
-                published = True
+                    aborted = True
+                    had_claim = False
+                else:
+                    aborted = False
+                    # Mark done atomically before releasing the lock
+                    had_claim = self.dedup.on_finish_local(job.key, published=True)
+                    self._save_index()
+                    published = True
+            if aborted:
+                print(f"Aborting send for {job.ts}; another transcriber won/finished first.")
+                return False
 
             where = self.chat_params(job.chat)
-            self.call(
-                "send",
-                message=PREFIX + (text or "(no speech detected)"),
-                quoteTimestamp=job.ts,
-                quoteAuthor=job.author,
+            send_params: dict[str, Any] = {
+                "message": PREFIX + (text or "(no speech detected)"),
+                "quoteTimestamp": job.ts,
+                "quoteAuthor": job.author,
+                "quoteAttachment": [self._build_quote_attachment(job, path)],
                 **where,
-            )
+            }
+            if job.quote_message:
+                send_params["quoteMessage"] = job.quote_message
+            self.call("send", **send_params)
             if had_claim:
                 self._send_claim_reaction(job.author, job.ts, job.chat, remove=True)
             if job.undo:
@@ -1054,32 +1162,33 @@ class Bot:
         print(f"Listening as {self.account}{claim_note}. {mode_note} Ctrl+C to stop.")
 
         clean_exit = True
-        try:
-            while not self._stop_event.is_set():
-                try:
-                    line = lines.get(timeout=0.25)
-                except queue.Empty:
-                    continue
-                if line is None:
-                    if not self._stop_event.is_set():
-                        print("signal-cli exited.")
-                        clean_exit = False
-                    break
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if msg.get("method") == "receive":
-                    params = msg["params"]
-                    env = params.get("envelope") or (params.get("result") or {}).get("envelope")
-                    if env:
-                        self.handle_envelope(env)
-                elif "error" in msg:
-                    print("signal-cli error:", msg["error"].get("message"))
-        except KeyboardInterrupt:
-            print("\nShutting down...")
-        finally:
-            self.shutdown()
+        with disable_windows_quick_edit():
+            try:
+                while not self._stop_event.is_set():
+                    try:
+                        line = lines.get(timeout=0.25)
+                    except queue.Empty:
+                        continue
+                    if line is None:
+                        if not self._stop_event.is_set():
+                            print("signal-cli exited.")
+                            clean_exit = False
+                        break
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if msg.get("method") == "receive":
+                        params = msg["params"]
+                        env = params.get("envelope") or (params.get("result") or {}).get("envelope")
+                        if env:
+                            self.handle_envelope(env)
+                    elif "error" in msg:
+                        print("signal-cli error:", msg["error"].get("message"))
+            except KeyboardInterrupt:
+                print("\nShutting down...")
+            finally:
+                self.shutdown()
         return clean_exit
 
 

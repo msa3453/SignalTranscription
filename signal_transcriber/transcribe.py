@@ -26,7 +26,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from .paths import ensure_private_dir, get_data_dir, recommended_model, repo_root
+from .paths import (
+    disable_windows_quick_edit,
+    ensure_private_dir,
+    get_data_dir,
+    recommended_model,
+    repo_root,
+)
 
 AUDIO_EXTS = {".aac", ".m4a", ".ogg", ".opus", ".mp3", ".wav", ".webm", ".flac", ".mp4"}
 DEFAULT_MODEL = "auto"
@@ -444,17 +450,18 @@ def watch(model, folder: str | Path, args) -> None:
         sys.exit(f"Watch folder does not exist: {folder}")
     seen = {p for p in folder.iterdir() if p.suffix.lower() in AUDIO_EXTS}
     print(f"Watching {folder} for new voice messages. Press Ctrl+C to stop.")
-    while True:
-        for p in folder.iterdir():
-            if p in seen or p.suffix.lower() not in AUDIO_EXTS:
-                continue
-            seen.add(p)
-            if wait_until_stable(p):
-                try:
-                    handle(model, p, args)
-                except Exception as e:
-                    print(f"Failed on {p.name}: {e}")
-        time.sleep(1)
+    with disable_windows_quick_edit():
+        while True:
+            for p in folder.iterdir():
+                if p in seen or p.suffix.lower() not in AUDIO_EXTS:
+                    continue
+                seen.add(p)
+                if wait_until_stable(p):
+                    try:
+                        handle(model, p, args)
+                    except Exception as e:
+                        print(f"Failed on {p.name}: {e}")
+            time.sleep(1)
 
 
 def serve(model) -> None:
