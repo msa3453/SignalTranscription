@@ -8,6 +8,7 @@ every voice message is transcribed at most once across all race conditions.
 from __future__ import annotations
 
 import argparse
+import queue
 import tempfile
 import threading
 import time
@@ -160,9 +161,20 @@ class SimulatedBot(Bot):
         (att_dir / "att-voice-1.aac").write_bytes(b"fake-audio")
 
         self._stop = threading.Event()
+        self._rpc_queue: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+        self._rpc_thread = threading.Thread(target=self._run_rpc, daemon=True)
+        self._rpc_thread.start()
         self._worker_thread = threading.Thread(target=self._run_worker, daemon=True)
         self._worker_thread.start()
         bus.register(self)
+
+    def _run_rpc(self) -> None:
+        while True:
+            item = self._rpc_queue.get()
+            if item is None:
+                return
+            method, params = item
+            self.bus.handle_rpc(self, method, params)
 
     def _run_worker(self) -> None:
         while not self._stop.is_set():
@@ -178,15 +190,13 @@ class SimulatedBot(Bot):
             for t in list(self._timers.values()):
                 t.cancel()
             self._timers.clear()
+        self._rpc_queue.put(None)
         self._worker_thread.join(timeout=2.0)
+        self._rpc_thread.join(timeout=2.0)
 
     def call(self, method: str, **params: Any) -> None:
-        # Deliver asynchronously (simulating Signal network RTT) so locks aren't re-entered
-        threading.Thread(
-            target=self.bus.handle_rpc,
-            args=(self, method, params),
-            daemon=True,
-        ).start()
+        # Deliver asynchronously in FIFO order per bot (like a real jsonRpc pipe)
+        self._rpc_queue.put((method, params))
 
 
 def wait_until(predicate, timeout: float = 4.0) -> bool:
@@ -289,6 +299,116 @@ class TestMultiBotIntegration(unittest.TestCase):
         time.sleep(0.5)
 
         self.assertEqual(len(bus.posted_transcripts), 1)
+
+    def test_all_audio_is_off_by_default(self) -> None:
+        import os
+        from unittest import mock
+        from signal_transcriber.bot import build_parser
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SIGNAL_TRANSCRIBER_ALL_AUDIO", None)
+            parsed = build_parser().parse_args(["run"])
+        self.assertFalse(parsed.auto)
+
+        # Without --all-audio, receiving a voice or audio message must NOT auto-transcribe.
+        bus = SimulatedChatBus()
+        _, tr_a = self._make_bot(bus, "alice-uuid", auto=False)
+        ts = int(time.time() * 1000)
+        self._send_voice(bus, "carol-uuid", ts)
+        time.sleep(0.4)
+        self.assertEqual(len(tr_a.calls), 0)
+        self.assertEqual(len(bus.posted_transcripts), 0)
+
+    def test_is_audio_attachment_ignores_video_mp4(self) -> None:
+        self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": True, "contentType": "audio/aac"}))
+        self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "audio/mpeg", "filename": "a.mp3"}))
+        self.assertTrue(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "application/octet-stream", "filename": "clip.m4a"}))
+        self.assertFalse(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "video/mp4", "filename": "movie.mp4"}))
+        self.assertFalse(Bot._is_audio_attachment({"isVoiceNote": False, "contentType": "image/jpeg", "filename": "pic.jpg"}))
+
+    def test_failed_transcriber_start_does_not_print_idle_unload(self) -> None:
+        import io
+        import subprocess
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from signal_transcriber.bot import Transcriber
+
+        args = argparse.Namespace(model="auto", device="cpu", backend="auto", local_only=False, idle_unload=0)
+        tr_inst = Transcriber(args)
+
+        class _DeadProc:
+            def __init__(self) -> None:
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO("")
+
+            def poll(self):
+                return 1
+
+            def wait(self, timeout=None):
+                return 1
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                pass
+
+        with mock.patch.object(subprocess, "Popen", return_value=_DeadProc()):
+            with self.assertRaises(RuntimeError):
+                tr_inst.start()
+
+        self.assertIsNone(tr_inst.proc)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            tr_inst.maybe_stop()
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_bot_run_exits_cleanly_and_closes_subprocess_on_stop(self) -> None:
+        import subprocess
+        import sys
+        from signal_transcriber.bot import Bot
+
+        # Spawn a dummy child process that waits for stdin EOF (like `signal-cli jsonRpc`)
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        args = argparse.Namespace(
+            emoji="📝",
+            claim_emoji=DEFAULT_CLAIM_EMOJI,
+            no_claim_emoji=False,
+            claim_settle=0.1,
+            claim_timeout=2.0,
+            auto=False,
+            language="en",
+            idle_unload=300,
+            debug_shapes=False,
+            data_dir=str(self.root / "shutdown-test"),
+            signal_cli_dir=None,
+        )
+        bot = Bot(
+            account="alice",
+            actor_id="alice-uuid",
+            transcriber=FakeTranscriber(),
+            args=args,
+            data_dir=self.root / "shutdown-test",
+            start_process=False,
+        )
+        bot.proc = child
+
+        # Request shutdown shortly after run() starts
+        threading.Timer(0.2, bot._stop_event.set).start()
+        t0 = time.monotonic()
+        clean = bot.run()
+        elapsed = time.monotonic() - t0
+
+        self.assertTrue(clean)
+        self.assertIsNone(bot.proc)
+        self.assertIsNotNone(child.poll())
+        self.assertLess(elapsed, 3.0)
 
     def test_all_audio_flag_parses_and_handles_non_voicenote_audio(self) -> None:
         from signal_transcriber.bot import build_parser

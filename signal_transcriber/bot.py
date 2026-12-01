@@ -23,6 +23,7 @@ import json
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -220,6 +221,49 @@ def own_account_info(
 
 # ---------------------------------------------------------------- transcriber
 
+def _isolated_popen_kwargs() -> dict[str, Any]:
+    """Keep child processes out of our console Ctrl+C group on Windows so Python
+    coordinates clean shutdown (closing stdin before terminating) without deadlocking."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {}
+
+
+def _terminate_process(proc: subprocess.Popen, *, wait_timeout: float = 5.0) -> None:
+    """Ask a subprocess to exit via stdin EOF, then terminate/kill if it lingers."""
+    try:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    except OSError:
+        pass
+    try:
+        try:
+            proc.wait(timeout=wait_timeout)
+            return
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+            return
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+        except OSError:
+            return
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+    finally:
+        for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            try:
+                if stream and not stream.closed:
+                    stream.close()
+            except OSError:
+                pass
+
+
 class Transcriber:
     """Runs Whisper in a helper process that is started on demand and stopped
     after `idle` seconds without work, so GPU/RAM is completely free between uses."""
@@ -229,6 +273,7 @@ class Transcriber:
         self.idle = args.idle_unload
         self.proc: subprocess.Popen | None = None
         self.last_used = 0.0
+        self._lock = threading.Lock()
 
     def start(self) -> None:
         cmd = [
@@ -245,18 +290,25 @@ class Transcriber:
         ]
         if getattr(self.args, "local_only", False):
             cmd.append("--local-only")
-        self.proc = subprocess.Popen(
+        proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            **_isolated_popen_kwargs(),
         )
-        assert self.proc.stdout is not None
-        for line in self.proc.stdout:  # pass through "Loaded Whisper ..." etc.
+        assert proc.stdout is not None
+        for line in proc.stdout:  # pass through "Loaded Whisper ..." etc.
             if line.strip() == "READY":
+                with self._lock:
+                    self.proc = proc
+                    self.last_used = time.time()
                 return
             print(line.rstrip())
+        _terminate_process(proc, wait_timeout=2.0)
+        with self._lock:
+            self.proc = None
         raise RuntimeError("Whisper helper failed to start")
 
     def transcribe(self, path: str | Path, language: str | None) -> tuple[str, str]:
@@ -267,6 +319,7 @@ class Transcriber:
         self.proc.stdin.flush()
         raw = self.proc.stdout.readline()
         if not raw:
+            self.stop()
             raise RuntimeError("Whisper helper exited unexpectedly")
         reply = json.loads(raw)
         self.last_used = time.time()
@@ -274,16 +327,31 @@ class Transcriber:
             raise RuntimeError(reply["error"])
         return reply["text"], reply["lang"]
 
-    def maybe_stop(self) -> None:
-        if self.proc and self.idle >= 0 and time.time() - self.last_used > self.idle:
-            try:
-                if self.proc.stdin:
-                    self.proc.stdin.close()
-                self.proc.wait(timeout=30)
-            except Exception:
-                self.proc.kill()
+    def stop(self) -> bool:
+        """Stop the helper process if running. Returns True if a live process was unloaded."""
+        with self._lock:
+            proc = self.proc
             self.proc = None
-            print("Unloaded Whisper (idle); memory freed.")
+        if proc is None:
+            return False
+        was_running = proc.poll() is None
+        _terminate_process(proc, wait_timeout=5.0)
+        return was_running
+
+    def maybe_stop(self) -> None:
+        with self._lock:
+            proc = self.proc
+            last_used = self.last_used
+        if proc is None:
+            return
+        if proc.poll() is not None:
+            with self._lock:
+                if self.proc is proc:
+                    self.proc = None
+            return
+        if self.idle >= 0 and time.time() - last_used > self.idle:
+            if self.stop():
+                print("Unloaded Whisper (idle); memory freed.")
 
 
 # ---------------------------------------------------------------- bot
@@ -338,6 +406,7 @@ class Bot:
         self.rpc_lock = threading.Lock()
         self.state_lock = threading.Lock()
         self._timers: dict[str, threading.Timer] = {}
+        self._stop_event = threading.Event()
         self.proc: subprocess.Popen | None = None
         if start_process:
             self.proc = signal_cli(
@@ -350,6 +419,7 @@ class Bot:
                 stdout=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
+                **_isolated_popen_kwargs(),
             )
 
     # --- persistence
@@ -360,13 +430,19 @@ class Bot:
 
     # --- sending
     def call(self, method: str, **params: Any) -> None:
-        if self.proc is None or self.proc.stdin is None:
+        if self._stop_event.is_set():
             return
         with self.rpc_lock:
+            proc = self.proc
+            if proc is None or proc.stdin is None or proc.stdin.closed:
+                return
             self.req_id += 1
             msg = {"jsonrpc": "2.0", "id": self.req_id, "method": method, "params": params}
-            self.proc.stdin.write(json.dumps(msg) + "\n")
-            self.proc.stdin.flush()
+            try:
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
 
     @staticmethod
     def chat_params(chat: tuple[str, str | None] | list[Any]) -> dict[str, Any]:
@@ -731,6 +807,8 @@ class Bot:
         ctype = (att.get("contentType") or "").lower()
         if ctype.startswith("audio/") or ctype == "application/ogg":
             return True
+        if ctype and ctype != "application/octet-stream":
+            return False
         fname = att.get("filename") or ""
         return bool(fname) and Path(fname).suffix.lower() in tr.AUDIO_EXTS
 
@@ -748,8 +826,10 @@ class Bot:
             if self._is_audio_attachment(att):
                 ts = dm["timestamp"]
                 key = self.remember(author, ts, att, chat, alt_author=alt_author)
-                print(f"Saw audio message {key}")
+                kind = "voice" if att.get("isVoiceNote") else "audio"
+                print(f"Saw {kind} message {key}")
                 if self.args.auto:
+                    print(f"Auto-transcribing {key} (--all-audio)")
                     self._request_transcription(
                         key=key,
                         author=author,
@@ -787,6 +867,7 @@ class Bot:
                 )
                 return
             key, hit = found
+            print(f"Trigger ({self.args.emoji} reaction) on {key}")
             undo = (
                 ("reaction", r.get("targetAuthorUuid") or r.get("targetAuthorNumber") or hit["author"], ts)
                 if mine
@@ -815,6 +896,7 @@ class Bot:
                 )
                 return
             key, hit = found
+            print(f"Trigger (/t reply) on {key}")
             undo = ("message", None, dm["timestamp"])
             self._request_transcription(
                 key=key,
@@ -919,17 +1001,48 @@ class Bot:
                     self._send_claim_reaction(job.author, job.ts, job.chat, remove=True)
 
     def worker(self) -> None:
-        while True:
+        while not self._stop_event.is_set():
             try:
-                job = self.jobs.get(timeout=15)
+                job = self.jobs.get(timeout=1.0)
             except queue.Empty:
                 self.transcriber.maybe_stop()
                 continue
+            if self._stop_event.is_set():
+                break
             self.process_job(job)
 
-    def run(self) -> None:
+    def shutdown(self) -> None:
+        """Cleanly cancel timers and terminate signal-cli and Whisper helper processes."""
+        self._stop_event.set()
+        with self.state_lock:
+            for timer in list(self._timers.values()):
+                timer.cancel()
+            self._timers.clear()
+        if hasattr(self.transcriber, "stop"):
+            self.transcriber.stop()
+        with self.rpc_lock:
+            proc = self.proc
+            self.proc = None
+        if proc is not None:
+            _terminate_process(proc, wait_timeout=5.0)
+
+    def run(self) -> bool:
         assert self.proc is not None and self.proc.stdout is not None
         threading.Thread(target=self.worker, daemon=True).start()
+
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def _read_stdout(stream) -> None:
+            try:
+                for raw_line in stream:
+                    lines.put(raw_line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=_read_stdout, args=(self.proc.stdout,), daemon=True).start()
+
         claim_note = f" (claim reaction: {self.claim_emoji})" if self.claim_emoji else " (passive dedup only)"
         if self.args.auto:
             mode_note = (
@@ -939,19 +1052,35 @@ class Bot:
         else:
             mode_note = f"React {self.args.emoji} to a voice message or quote-reply '/t' to transcribe it."
         print(f"Listening as {self.account}{claim_note}. {mode_note} Ctrl+C to stop.")
-        for line in self.proc.stdout:
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if msg.get("method") == "receive":
-                params = msg["params"]
-                env = params.get("envelope") or (params.get("result") or {}).get("envelope")
-                if env:
-                    self.handle_envelope(env)
-            elif "error" in msg:
-                print("signal-cli error:", msg["error"].get("message"))
-        print("signal-cli exited.")
+
+        clean_exit = True
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    line = lines.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    if not self._stop_event.is_set():
+                        print("signal-cli exited.")
+                        clean_exit = False
+                    break
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("method") == "receive":
+                    params = msg["params"]
+                    env = params.get("envelope") or (params.get("result") or {}).get("envelope")
+                    if env:
+                        self.handle_envelope(env)
+                elif "error" in msg:
+                    print("signal-cli error:", msg["error"].get("message"))
+        except KeyboardInterrupt:
+            print("\nShutting down...")
+        finally:
+            self.shutdown()
+        return clean_exit
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1041,15 +1170,28 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
 
+    backend_err = tr.check_backend_available(args.backend, args.model)
+    if backend_err:
+        sys.exit(backend_err)
+
     account, actor_id = own_account_info(
         account=args.account,
         data_dir=args.data_dir,
         signal_cli_dir=args.signal_cli_dir,
     )
+    bot = Bot(account, actor_id, Transcriber(args), args)
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        def _handle_sigterm(_signum, _frame):
+            print("\nShutting down...")
+            bot._stop_event.set()
+        signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
-        Bot(account, actor_id, Transcriber(args), args).run()
+        clean_exit = bot.run()
     except KeyboardInterrupt:
-        pass
+        bot.shutdown()
+        clean_exit = True
+    if not clean_exit:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

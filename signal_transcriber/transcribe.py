@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -25,7 +26,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .paths import ensure_private_dir, get_data_dir, recommended_model
+from .paths import ensure_private_dir, get_data_dir, recommended_model, repo_root
 
 AUDIO_EXTS = {".aac", ".m4a", ".ogg", ".opus", ".mp3", ".wav", ".webm", ".flac", ".mp4"}
 DEFAULT_MODEL = "auto"
@@ -221,6 +222,78 @@ class WhisperCppBackend:
             return proc.stdout.strip(), language or "unknown"
 
 
+def has_faster_whisper() -> bool:
+    """Fast check for faster-whisper without importing CTranslate2/numpy."""
+    return "faster_whisper" in sys.modules or importlib.util.find_spec("faster_whisper") is not None
+
+
+def _venv_hint() -> str:
+    root = repo_root()
+    if not root:
+        return ""
+    venv_py = (
+        root / ".venv" / "Scripts" / "python.exe"
+        if sys.platform == "win32"
+        else root / ".venv" / "bin" / "python"
+    )
+    if not venv_py.is_file():
+        return ""
+    try:
+        if Path(sys.executable).resolve() == venv_py.resolve():
+            return ""
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        return (
+            f"\nIt looks like you ran system Python ({sys.executable}) instead of this project's .venv.\n"
+            "Run the bot using:\n"
+            '  "Start Signal bot.bat"\n'
+            "or:\n"
+            r"  .venv\Scripts\python signal_bot.py"
+        )
+    return (
+        f"\nIt looks like you ran system Python ({sys.executable}) instead of this project's .venv.\n"
+        "Run the bot using:\n"
+        "  .venv/bin/signal-transcriber bot\n"
+        "or:\n"
+        "  .venv/bin/python signal_bot.py"
+    )
+
+
+def check_backend_available(backend: str = "auto", model: str = DEFAULT_MODEL) -> str | None:
+    """Return an error message if no local Whisper backend is available, else None."""
+    has_fw = has_faster_whisper()
+    has_cpp = bool(shutil.which("whisper-cli") or shutil.which("whisper-cpp"))
+
+    if backend == "faster-whisper":
+        if has_fw:
+            return None
+        return (
+            "faster-whisper is not installed in this Python environment. "
+            "Install it (`pip install faster-whisper`) or use `--backend whisper-cpp`."
+            + _venv_hint()
+        )
+
+    if backend == "whisper-cpp":
+        if not has_cpp:
+            return "whisper.cpp backend requested, but 'whisper-cli' was not found on PATH."
+        if (not model or model == "auto") and not os.environ.get("WHISPER_CPP_MODEL"):
+            return (
+                "For --backend whisper-cpp, pass --model /path/to/ggml-*.bin "
+                "or set WHISPER_CPP_MODEL."
+            )
+        return None
+
+    # backend == "auto"
+    if has_fw or has_cpp:
+        return None
+    return (
+        "No local Whisper backend found. Install faster-whisper (`pip install faster-whisper`) "
+        "or install whisper.cpp (`whisper-cli`) and set WHISPER_CPP_MODEL."
+        + _venv_hint()
+    )
+
+
 def load_model(
     name: str = DEFAULT_MODEL,
     device: str = "auto",
@@ -243,6 +316,7 @@ def load_model(
         sys.exit(
             "No local Whisper backend found. Install faster-whisper (`pip install faster-whisper`) "
             "or install whisper.cpp (`whisper-cli`) and set WHISPER_CPP_MODEL."
+            + _venv_hint()
         )
 
 

@@ -83,6 +83,20 @@ class TestLocalCacheFirst(unittest.TestCase):
         # Never attempted a network download
         self.assertEqual(calls, [("small", "cpu", True)])
 
+    def test_check_backend_available_reports_missing_backend(self) -> None:
+        with (
+            mock.patch.object(transcribe, "has_faster_whisper", return_value=False),
+            mock.patch("shutil.which", return_value=None),
+        ):
+            err = transcribe.check_backend_available("auto")
+        self.assertIsNotNone(err)
+        assert err is not None
+        self.assertIn("No local Whisper backend found", err)
+
+    def test_check_backend_available_passes_when_faster_whisper_present(self) -> None:
+        with mock.patch.object(transcribe, "has_faster_whisper", return_value=True):
+            self.assertIsNone(transcribe.check_backend_available("auto"))
+
 
 if __name__ == "__main__":
     unittest.main()
